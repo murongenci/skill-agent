@@ -4,6 +4,14 @@
 
 ![示例数据下的技能管理面板](docs/panel.png)
 
+## 圆球外观与动效
+
+打开设置，点击缩略图即可保存外观并预览滚动。第一格「默认 · Codex」使用输入框上边缘的背景色，在亮色和暗色下自动调整文字对比度。另有 10 款独立配色。程序在圆球可见时定期读取输入框内边距的一个像素，不保存屏幕图像。
+
+「圆球小动作」默认关闭。开启后，空闲时每隔 18–42 秒随机滚动或轻跳。球面与文字同步旋转，水平位移按球半径和转角计算，最后回到原位。鼠标靠近或输入框移动时暂停。下图为加快间隔的演示。
+
+![默认款及十种圆球的滚动预览](docs/rolling-orbs.gif)
+
 ## 使用
 
 - 点 Skill 或 MCP 切换列表。数字表示配置中启用的数量，不能证明当前对话使用过它们。
@@ -44,3 +52,5 @@ py -3.12 -m venv .venv
 ## English
 
 Skill Agent is a compact, independent Windows overlay for the Codex desktop app. Expand the small Skill button to browse skills and MCP servers separately, search, filter, favorite items and edit supported global switches. The screenshots show synthetic examples. Follow the PowerShell installation steps above and return to a Codex conversation. It uses Windows UI Automation to locate the composer. Clicking a skill replaces clipboard contents and may paste its command into the composer without submitting it. Switches edit your global Codex configuration and refresh a local inventory. Configured availability does not indicate actual use or a live MCP connection.
+
+The first orb follows the composer color using a single padding pixel. Ten additional themes are available in Settings. Click a theme to apply it and preview the roll. Random rolls and hops are off by default.

@@ -1,3 +1,4 @@
+import orbs
 from wording import tr
 import wording
 from controls import RoundMenu, Status, Info, Rail
@@ -6,7 +7,7 @@ from PyQt5.QtGui import *
 from PyQt5.QtWidgets import *
 from inventory import base, cfg, prefs, load, save, scan, toggle, snapshot, rules
 from pathlib import Path
-import os, re
+import os, re, random, math
 import win32api, win32gui, win32event, win32com.client, subprocess, sys, traceback, threading
 from functools import partial
 
@@ -31,7 +32,7 @@ def workarea(hwnd):
         return screen.availableGeometry().getCoords()
 
 
-def watch():
+def watch(notify):
     global helper, anchor, ui_lang
     helper = subprocess.Popen(
         [
@@ -52,6 +53,7 @@ def watch():
             a = tuple(map(int, parts[:3]))
             if len(a) == 3:
                 anchor = a
+                notify.emit()
         except ValueError:
             pass
 
@@ -273,6 +275,7 @@ QCheckBox::indicator:checked{background:#55d19a;border:3px solid #42465a;width:1
 
 
 class Manager(QFrame):
+    anchor_changed = pyqtSignal()
     loaded = pyqtSignal(int, object, object)
 
     def __init__(self):
@@ -353,11 +356,23 @@ class Manager(QFrame):
         h.addWidget(self.tabs)
         self.arrow = Collapse(self)
         h.addWidget(self.arrow)
-        self.dot = btn("Skill", self.reveal, "", tr("展开 Skill Agent"))
-        self.dot.setParent(self)
-        self.dot.setStyleSheet(
-            'QPushButton{background:#343645;border:1px solid #505365;border-radius:22px;padding:0;color:white;font:600 14px "Segoe UI"} QPushButton:hover{background:#4a4e63;border-color:#8990ac}'
-        )
+        self.dot = orbs.Orb(self)
+        self.dot.setToolTip(tr("展开 Skill Agent"))
+        self.dot_color = None
+        self.tint_dot(QColor("#343647"))
+        self.idle_offset = QPoint()
+        self.idle_timer = QTimer(self)
+        self.idle_timer.setSingleShot(True)
+        self.idle_timer.timeout.connect(self.play_idle)
+        self.idle_motion = QVariantAnimation(self)
+        self.idle_motion.setStartValue(0.0)
+        self.idle_motion.setEndValue(1.0)
+        self.idle_motion.valueChanged.connect(self.idle_step)
+        self.idle_motion.finished.connect(self.schedule_idle)
+        self.dot.installEventFilter(self)
+        self.theme_timer = QTimer(self)
+        self.theme_timer.timeout.connect(self.sample_composer)
+        self.theme_timer.start(3000)
         self.dot.setGeometry(0, 0, 44, 44)
         self.shell.hide()
         self.shortcuts = []
@@ -370,7 +385,12 @@ class Manager(QFrame):
             self.shortcuts.append(QShortcut(QKeySequence(key), self, activated=fn))
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.tick)
-        self.timer.start(180)
+        self.follow = QVariantAnimation(self)
+        self.follow.setEasingCurve(QEasingCurve.OutSine)
+        self.follow.valueChanged.connect(self.follow_frame)
+        self.follow_pos = None
+        self.anchor_changed.connect(self.tick, Qt.QueuedConnection)
+        self.timer.start(100)
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.check)
         self.poll.start(3500)
@@ -385,6 +405,105 @@ class Manager(QFrame):
         self.msg.setText(self.msg.fontMetrics().elidedText(s, Qt.ElideRight, 405))
         self.msg.setToolTip(s)
 
+    def tint_dot(self, color):
+        if color == self.dot_color:
+            return
+        self.dot_color = color
+
+        def linear(c):
+            return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+        light = sum(
+            weight * linear(c)
+            for weight, c in zip((0.2126, 0.7152, 0.0722), color.getRgbF()[:3])
+        )
+        self.dot_text = QColor("#fff1dc" if light < 0.16 else "#25180f")
+        self.dot_edge = QColor("#ffffff" if light < 0.16 else "#442c17")
+        self.dot_edge.setAlpha(43)
+        self.dot.update()
+
+    def orb_palette(self):
+        return self.dot_color, self.dot_text, self.dot_edge
+
+    def sample_composer(self):
+        # Only read the color of the upper padding, never save screen contents.
+        h, x, y = anchor
+        if (
+            not h
+            or not self.mini
+            or not self.isVisible()
+            or self.follow.state() == QAbstractAnimation.Running
+        ):
+            return
+        try:
+            pt = (x - 68, y + 8)
+            owner = win32gui.WindowFromPoint(pt)
+            if owner != h and not win32gui.IsChild(h, owner):
+                return
+            dc = win32gui.GetDC(0)
+            try:
+                rgb = win32gui.GetPixel(dc, *pt)
+            finally:
+                win32gui.ReleaseDC(0, dc)
+            if 0 <= rgb <= 0xFFFFFF:
+                self.tint_dot(QColor(rgb & 255, (rgb >> 8) & 255, (rgb >> 16) & 255))
+        except win32gui.error:
+            pass
+
+    def schedule_idle(self):
+        self.idle_timer.stop()
+        if self.opt.get("idle_motion", False) and self.mini and self.isVisible():
+            self.idle_timer.start(random.randint(18000, 42000))
+
+    def stop_idle(self):
+        self.idle_timer.stop()
+        self.idle_motion.stop()
+        self.dot.angle = 0
+        self.dot.update()
+        if not self.idle_offset.isNull():
+            self.idle_offset = QPoint()
+            self.place(self.height_now)
+
+    def eventFilter(self, obj, event):
+        if obj is getattr(self, "dot", None) and event.type() == QEvent.Enter:
+            self.stop_idle()
+            self.schedule_idle()
+        return super().eventFilter(obj, event)
+
+    def play_idle(self, kind=None):
+        if (
+            not self.opt.get("idle_motion", False)
+            or not self.mini
+            or not self.isVisible()
+        ):
+            return
+        if (
+            self.busy
+            or self.follow.state() == QAbstractAnimation.Running
+            or self.geometry().adjusted(-32, -32, 32, 32).contains(QCursor.pos())
+        ):
+            self.schedule_idle()
+            return
+        self.idle_kind = kind or random.choice(("sway", "hop"))
+        self.idle_motion.setDuration(1150 if self.idle_kind == "sway" else 680)
+        self.idle_motion.start()
+
+    def idle_step(self, t):
+        if self.idle_kind == "sway":
+            self.dot.angle = orbs.tilt(t)
+            self.dot.update()
+            dx = round(orbs.travel(self.dot.angle, 22))
+            dy = 0
+        else:
+            dx = 0
+            dy = -round(
+                9 * math.sin(math.pi * t / 0.68) ** 2
+                if t < 0.68
+                else 2 * math.sin(math.pi * (t - 0.68) / 0.32) ** 2
+            )
+        self.idle_offset = QPoint(dx, dy)
+        self.place(self.height_now)
+
     def paintEvent(self, event):
         progress = getattr(self, "morph", None)
         if progress is None:
@@ -397,16 +516,28 @@ class Manager(QFrame):
         rect = QRectF(
             390 - width + 0.5, (1 - progress) * 8 + 0.5, width - 1, height - 1
         )
-        painter.setBrush(QColor("#343645"))
-        painter.setPen(QColor("#484b5e"))
+
+        def mix(start, end):
+            u = min(1, progress * 2)
+            return QColor(
+                *(
+                    round(a + (b - a) * u)
+                    for a, b in zip(start.getRgb(), QColor(end).getRgb())
+                )
+            )
+
+        painter.setBrush(mix(self.dot_color, "#343645"))
+        painter.setPen(mix(self.dot_edge, "#484b5e"))
         painter.drawRoundedRect(rect, rect.height() / 2, rect.height() / 2)
-        painter.setOpacity(max(0, 1 - progress / 0.78))
-        painter.setPen(Qt.white)
-        font = QFont("Segoe UI")
-        font.setPixelSize(14)
-        font.setWeight(QFont.DemiBold)
-        painter.setFont(font)
-        painter.drawText(rect, Qt.AlignCenter, "Skill")
+        painter.setOpacity(max(0, 1 - progress / 0.64))
+        center = rect.center()
+        orbs.draw(
+            painter,
+            self.opt.get("orb", "auto"),
+            QRectF(center.x() - 22, center.y() - 22, 44, 44),
+            0,
+            self.orb_palette(),
+        )
         if progress > 0.72:
             painter.setOpacity(min(1, (progress - 0.72) / 0.28))
             painter.setRenderHint(QPainter.SmoothPixmapTransform)
@@ -421,6 +552,7 @@ class Manager(QFrame):
             painter.drawPixmap(0, 0, self.bar_image)
 
     def morph_bar(self, opening):
+        self.stop_idle()
         self.busy = True
         self.mini = False
         self.place(0)
@@ -439,6 +571,9 @@ class Manager(QFrame):
             self.place(0)
             self.shell.setVisible(opening)
             self.dot.setVisible(not opening)
+            if not opening:
+                self.sample_composer()
+                self.schedule_idle()
             self.busy = False
             self.update()
             pending = getattr(self, "pending_tab", None)
@@ -566,27 +701,66 @@ class Manager(QFrame):
             or win32gui.GetForegroundWindow() not in (h, int(self.winId()))
             and not QApplication.activePopupWidget()
         ):
+            self.stop_idle()
+            self.follow.stop()
+            self.follow_pos = None
             self.hide()
             return
         if not h:
             return
-        target = (x, y, self.opt.get("alpha", 100))
-        if target != getattr(self, "target", None):
+        previous = getattr(self, "target", None)
+        target = (h, x, y, self.opt.get("alpha", 100))
+        if previous != target or self.follow_pos is None:
+            self.stop_idle()
+            self.schedule_idle()
             self.target = target
-            self.place(self.height_now)
+            self.follow.stop()
+            end = QPoint(x, y)
+            start = self.follow_pos
+            distance = (end - start).manhattanLength() if start is not None else 0
+            duration = self.ms(min(220, 100 + distance // 2))
+            if (
+                not self.isVisible()
+                or not previous
+                or h != previous[0]
+                or distance < 3
+                or distance > 900
+                or not duration
+            ):
+                self.follow_frame(end)
+            else:
+                with QSignalBlocker(self.follow):
+                    self.follow.setDuration(duration)
+                    self.follow.setStartValue(start)
+                    self.follow.setEndValue(end)
+                    self.follow.setCurrentTime(0)
+                self.follow.start()
         if not self.isVisible():
             self.show()
+            self.sample_composer()
+            self.schedule_idle()
+
+    def follow_frame(self, point):
+        self.follow_pos = point
+        self.place(self.height_now)
 
     def place(self, value):
         self.height_now = value
         h, x, y = anchor
         if not h:
             return
+        if self.follow_pos is not None:
+            x, y = self.follow_pos.x(), self.follow_pos.y()
         w = 390 + int(158 * min(1, value / 190))
         height = 54 + int(value)
         l, t, r, b = workarea(h)
         if self.mini:
-            self.setGeometry(max(l, min(x - 44, r - 44)), max(t, y - 54), 44, 44)
+            self.setGeometry(
+                max(l, min(x - 44 + self.idle_offset.x(), r - 44)),
+                max(t, y - 54 + self.idle_offset.y()),
+                44,
+                44,
+            )
             self.setWindowOpacity(self.opt.get("alpha", 100) / 100)
             return
         # Only move the native layered window when the composer moves.
@@ -609,7 +783,7 @@ class Manager(QFrame):
         goal = (
             0
             if not self.opened
-            else 414
+            else 570
             if self.settings
             else min(572, 218 + max(1, self.group_size) * 83)
         )
@@ -1068,6 +1242,24 @@ class Manager(QFrame):
         proc.start()
 
     def settings_ui(self, v):
+        title = label(tr("圆球风格 · 点击试戴并预览滚动"), "small")
+        v.addWidget(title)
+        grid = QGridLayout()
+        grid.setSpacing(3)
+        tiles = QButtonGroup(title)
+        tiles.setExclusive(True)
+        for i, key in enumerate(orbs.THEMES):
+            tile = orbs.ThemeTile(self, key)
+            tiles.addButton(tile)
+            grid.addWidget(
+                tile, 0 if not i else 1 + (i - 1) // 5, 0 if not i else (i - 1) % 5
+            )
+        idle = QCheckBox(tr("圆球小动作 · 偶尔滚动或跳跃"))
+        idle.setChecked(self.opt.get("idle_motion", False))
+        idle.toggled.connect(partial(self.setting, "idle_motion"))
+        grid.addWidget(idle, 0, 1, 1, 4)
+        v.addLayout(grid)
+
         for key, name, default in [
             ("internal", tr("显示内置及官方插件"), False),
             ("disabled", tr("显示未启用项目"), True),
@@ -1127,6 +1319,9 @@ class Manager(QFrame):
         self.opt[key] = value
         self.store()
         self.recount()
+        if key == "idle_motion":
+            self.stop_idle()
+            self.schedule_idle()
         if key == "alpha":
             self.setWindowOpacity(value / 100)
 
@@ -1170,7 +1365,7 @@ def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     w = Manager()
-    threading.Thread(target=watch, daemon=True).start()
+    threading.Thread(target=watch, args=(w.anchor_changed,), daemon=True).start()
     try:
         app.exec_()
     finally:

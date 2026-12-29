@@ -2,6 +2,8 @@ from PyQt5.QtCore import QLocale
 
 language = "zh" if QLocale.system().language() == QLocale.Chinese else "en"
 translations = {
+    "圆球风格 · 点击试戴并预览滚动": "Orb style · click to apply and preview",
+    "圆球小动作 · 偶尔滚动或跳跃": "Playful orb · occasional roll or hop",
     "全部": "All",
     "收藏": "Saved",
     "其他": "Other",

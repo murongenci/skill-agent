@@ -81,6 +81,19 @@ def main():
         w.render()
         QTest.qWait(150)
         assert w.title.text() == "MCP servers"
+        import orbs
+
+        assert len(orbs.THEMES) == 11 and w.opt.get("orb", "auto") == "auto"
+        assert not w.opt.get("idle_motion", False)
+        w.opt["motion"] = False
+        w.back()
+        w.back()
+        origin = w.pos()
+        w.idle_kind = "sway"
+        for t, offset in ((0, 0), (0.22, -12), (0.52, 12), (1, 0)):
+            w.idle_step(t)
+            assert w.pos() - origin == QPoint(offset, 0)
+        assert abs(w.dot.angle) < 0.001
         print("OK: sample panel, menus, sliding tabs, filters, details, MCP, language")
 
 
