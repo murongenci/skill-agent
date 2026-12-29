@@ -88,11 +88,11 @@ def main():
         w.opt["motion"] = False
         w.back()
         w.back()
-        origin = w.pos()
+        origin = w.dot.mapToGlobal(m.QPoint())
         w.idle_kind = "sway"
         for t, offset in ((0, 0), (0.22, -12), (0.52, 12), (1, 0)):
             w.idle_step(t)
-            assert w.pos() - origin == QPoint(offset, 0)
+            assert w.dot.mapToGlobal(m.QPoint()) - origin == QPoint(offset, 0)
         assert abs(w.dot.angle) < 0.001
         print("OK: sample panel, menus, sliding tabs, filters, details, MCP, language")
 

@@ -480,7 +480,9 @@ class Manager(QFrame):
         if (
             self.busy
             or self.follow.state() == QAbstractAnimation.Running
-            or self.geometry().adjusted(-32, -32, 32, 32).contains(QCursor.pos())
+            or self.dot.rect()
+            .adjusted(-32, -32, 32, 32)
+            .contains(self.dot.mapFromGlobal(QCursor.pos()))
         ):
             self.schedule_idle()
             return
@@ -510,7 +512,7 @@ class Manager(QFrame):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.translate(self.width() - 390, self.height() - 54)
+        painter.translate(self.shell.x(), self.shell.y())
         width = 44 + 346 * progress
         height = 44 + 10 * progress
         rect = QRectF(
@@ -555,10 +557,10 @@ class Manager(QFrame):
         self.stop_idle()
         self.busy = True
         self.mini = False
+        self.dot.hide()
         self.place(0)
         self.bar.layout().activate()
         self.bar_image = self.bar.grab()
-        self.dot.hide()
         self.shell.hide()
 
         def step(t):
@@ -754,23 +756,18 @@ class Manager(QFrame):
         w = 390 + int(158 * min(1, value / 190))
         height = 54 + int(value)
         l, t, r, b = workarea(h)
-        if self.mini:
-            self.setGeometry(
-                max(l, min(x - 44 + self.idle_offset.x(), r - 44)),
-                max(t, y - 54 + self.idle_offset.y()),
-                44,
-                44,
-            )
-            self.setWindowOpacity(self.opt.get("alpha", 100) / 100)
-            return
-        # Only move the native layered window when the composer moves.
-        # Changing its origin during a resize can briefly display the old backing store there.
+        # Keep a single native surface for both the orb and the expanded panel.
+        # The transparent margins allow rolling without moving the backing store.
         canvas_h = min(626, max(318, y - t - 12))
-        bounds = QRect(
-            max(l, min(x - 548, r - 548)), max(t, y - canvas_h - 12), 548, canvas_h
-        )
+        right = max(l + 548, min(x, r))
+        bottom = max(t + canvas_h, y - 12)
+        bounds = QRect(right - 548, bottom - canvas_h, 560, canvas_h + 2)
         if self.geometry() != bounds:
             self.setGeometry(bounds)
+        self.dot.move(
+            min(504 + self.idle_offset.x(), r - right + 504),
+            canvas_h - 42 + self.idle_offset.y(),
+        )
         self.shell.setGeometry(548 - w, canvas_h - height, w, height)
         self.bar.setGeometry(0, height - 54, w, 54)
         self.body.setGeometry(0, 0, w, max(1, height - 54))
