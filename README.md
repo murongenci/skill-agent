@@ -2,6 +2,42 @@
 
 一个跟随 Codex 桌面输入框的 Windows 浮窗。点开 **Skill** 小圆球，就能分别查看技能和 MCP 服务。独立社区项目，与 OpenAI 没有隶属关系。
 
+## 快速安装
+
+适用于 Windows 10/11 和安装在 WindowsApps 的 Codex 桌面端。请先打开一次 Codex。Skill Agent 是独立浮窗，需要在电脑上运行，不能通过输入 `$skill-agent` 安装。
+
+### 1. AI 自动安装（推荐）
+
+把下面整段复制给能在你电脑上执行命令的 Codex 或其他编程助手。
+
+```text
+请帮我在 Windows 上安装并启动 https://github.com/murongenci/skill-agent 。
+先检查 Codex 桌面端和 Python 3.12 或 3.11。缺少 Python 时请提示我确认安装。
+将仓库下载到我的用户目录下的 skill-agent 文件夹。已有同名目录时先检查，不要覆盖已有文件。
+阅读 README.md 和 Start.cmd，使用项目内的 .venv 安装依赖并启动 manager.py。
+请确认程序在运行，检查输入框上方是否出现 Skill 圆球。不能看到桌面时请说明验证范围。
+告诉我安装位置和下次如何启动。不要更改系统执行策略、技能开关或登录启动设置。
+```
+
+### 2. 手动安装（无需 Git）
+
+1. 安装 [Python 3.12](https://www.python.org/downloads/windows/) 或 3.11，安装时勾选 **Add Python to PATH**。已有对应版本可跳过。
+2. [下载 skill-agent ZIP](https://github.com/murongenci/skill-agent/archive/refs/heads/main.zip)，解压到有写入权限的文件夹。
+3. 打开解压后的文件夹，双击 **Start.cmd**。首次运行需要联网下载依赖，请等安装结束。以后双击同一文件即可启动。
+
+**安装成功的标志**是切回 Codex 的对话页面后，输入框右上方出现 **Skill** 圆球。点击展开管理条。在设置里可自选「登录时自动运行」。
+
+<details>
+<summary>可选：使用 Git 和 PowerShell 手动安装</summary>
+
+```powershell
+git clone https://github.com/murongenci/skill-agent.git
+Set-Location skill-agent
+.\Start.cmd
+```
+
+</details>
+
 ![示例数据下的技能管理面板](docs/panel.png)
 
 ## 圆球外观与动效
@@ -21,17 +57,7 @@
 - 在设置中选择项目目录，控制动画、透明度、登录启动以及内置项目的显示。按 Esc 逐级收起，点退出关闭。
 - 从桌面端的分享或复制按钮识别简体中文和英文，识别不到时沿用上次识别结果或系统语言。技能原文、自定义分类及部分工具提示保留原语言。
 
-## 安装
-
-需要 Windows 10/11、Python 3.11 或 3.12、Windows PowerShell，以及安装在 WindowsApps 的 Codex 桌面应用。将仓库放在可写目录，在 PowerShell 中运行以下命令。
-
-```powershell
-git clone https://github.com/murongenci/skill-agent.git
-Set-Location skill-agent
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
-.\.venv\Scripts\pythonw.exe manager.py
-```
+## 没看到圆球？
 
 切回 Codex，打开有输入框的对话。浮窗仅在对应窗口或自身位于前台时显示。若未出现，请检查本机 PowerShell 脚本执行策略和 ui-error.log。桌面应用更新可能改变进程名或 UI Automation 控件结构，导致定位失效。此版本主要适配单个桌面主窗口。
 
@@ -51,6 +77,6 @@ py -3.12 -m venv .venv
 
 ## English
 
-Skill Agent is a compact, independent Windows overlay for the Codex desktop app. Expand the small Skill button to browse skills and MCP servers separately, search, filter, favorite items and edit supported global switches. The screenshots show synthetic examples. Follow the PowerShell installation steps above and return to a Codex conversation. It uses Windows UI Automation to locate the composer. Clicking a skill replaces clipboard contents and may paste its command into the composer without submitting it. Switches edit your global Codex configuration and refresh a local inventory. Configured availability does not indicate actual use or a live MCP connection.
+Skill Agent is a compact, independent Windows overlay for the Codex desktop app. Expand the small Skill button to browse skills and MCP servers separately, search, filter, favorite items and edit supported global switches. The screenshots show synthetic examples. On Windows with Python 3.12 or 3.11 installed, download and extract the ZIP, double-click Start.cmd and return to a Codex conversation. It uses Windows UI Automation to locate the composer. Clicking a skill replaces clipboard contents and may paste its command into the composer without submitting it. Switches edit your global Codex configuration and refresh a local inventory. Configured availability does not indicate actual use or a live MCP connection.
 
 The first orb follows the composer color using a single padding pixel. Ten additional themes are available in Settings. Click a theme to apply it and preview the roll. Random rolls and hops are off by default.
