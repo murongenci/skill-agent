@@ -8,13 +8,17 @@ from PyQt5.QtWidgets import *
 from inventory import base, cfg, prefs, load, save, scan, toggle, snapshot, rules
 from pathlib import Path
 import os, re, random, math
-import win32api, win32gui, win32event, win32com.client, subprocess, sys, traceback, threading
+import subprocess, sys, traceback, threading
+
+WINDOWS = sys.platform == "win32"
+if WINDOWS:
+    import win32api, win32gui, win32event, win32com.client
 from functools import partial
 
 appdir = base
 project = base.parent
 startup = (
-    Path(os.environ["APPDATA"])
+    Path(os.environ.get("APPDATA", str(Path.home())))
     / "Microsoft/Windows/Start Menu/Programs/Startup/Skill Agent.lnk"
 )
 helper = None
@@ -22,7 +26,15 @@ ui_lang = None
 anchor = (0, 0, 0)
 
 
+def desktop_rect(point):
+    screen = QApplication.screenAt(point) or QApplication.primaryScreen()
+    box = screen.availableGeometry()
+    return box.x(), box.y(), box.x() + box.width(), box.y() + box.height()
+
+
 def workarea(hwnd):
+    if not WINDOWS or not hwnd:
+        return desktop_rect(QCursor.pos())
     try:
         return win32api.GetMonitorInfo(win32api.MonitorFromWindow(hwnd, 2))["Work"]
     except win32api.error:
@@ -33,6 +45,19 @@ def workarea(hwnd):
 
 
 def watch(notify):
+    import time
+
+    while not QApplication.closingDown():
+        try:
+            watch_once(notify)
+        except (OSError, RuntimeError):
+            pass
+        if QApplication.closingDown():
+            return
+        time.sleep(2)
+
+
+def watch_once(notify):
     global helper, anchor, ui_lang
     helper = subprocess.Popen(
         [
@@ -286,9 +311,14 @@ class Manager(QFrame):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.opt = load(prefs)
+        self.floating = not WINDOWS or self.opt.get("floating", False)
         self.opened = False
         self.settings = False
         self.menu = False
+        self.drag_start = None
+        self.dragging = False
+        self.pin = None
+        self.tray = None
         self.kind = 0
         self.terms = ["", ""]
         self.cats = ["全部", "全部"]
@@ -328,6 +358,7 @@ class Manager(QFrame):
         searchrow = QHBoxLayout()
         f.addLayout(searchrow)
         self.search = QLineEdit()
+        self.search.setToolTip(tr("仅搜索本地清单，不联网"))
         self.search.setClearButtonEnabled(False)
         self.search.textChanged.connect(self.find)
         searchrow.addWidget(self.search, 1)
@@ -350,14 +381,20 @@ class Manager(QFrame):
         self.bar = QWidget(self.shell)
         h = layout(self.bar, True, 3)
         h.setContentsMargins(12, 0, 8, 0)
-        h.addWidget(btn("Skill Agent", self.expand, "brand"))
+        self.brand = btn(
+            "Skill Agent", self.expand, "brand", tr("拖动调整位置，右键归位")
+        )
+        h.addWidget(self.brand)
         h.addStretch()
         self.tabs = Tabs(self)
         h.addWidget(self.tabs)
         self.arrow = Collapse(self)
         h.addWidget(self.arrow)
         self.dot = orbs.Orb(self)
-        self.dot.setToolTip(tr("展开 Skill Agent"))
+        self.dot.setToolTip(tr("拖动调整位置，右键归位"))
+        for grip in (self.brand, self.bar):
+            grip.installEventFilter(self)
+        self.bar.setCursor(Qt.OpenHandCursor)
         self.dot_color = None
         self.tint_dot(QColor("#343647"))
         self.idle_offset = QPoint()
@@ -394,6 +431,14 @@ class Manager(QFrame):
         self.poll = QTimer(self)
         self.poll.timeout.connect(self.check)
         self.poll.start(3500)
+        saved = self.opt.get("orb_center")
+        if (
+            isinstance(saved, list)
+            and len(saved) == 2
+            and all(isinstance(x, int) and abs(x) < 100000 for x in saved)
+        ):
+            self.pin = QPoint(*saved)
+        QShortcut(QKeySequence("Ctrl+Home"), self, activated=self.reset_position)
 
     def ms(self, n):
         return n if self.opt.get("motion", True) else 0
@@ -426,6 +471,8 @@ class Manager(QFrame):
         return self.dot_color, self.dot_text, self.dot_edge
 
     def sample_composer(self):
+        if not WINDOWS or self.floating or self.pin is not None:
+            return
         # Only read the color of the upper padding, never save screen contents.
         h, x, y = anchor
         if (
@@ -464,10 +511,134 @@ class Manager(QFrame):
             self.idle_offset = QPoint()
             self.place(self.height_now)
 
+    def setup_tray(self):
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return
+        image = QPixmap(64, 64)
+        image.fill(Qt.transparent)
+        painter = QPainter(image)
+        orbs.draw(painter, "auto", QRectF(0, 0, 64, 64))
+        painter.end()
+        self.tray = QSystemTrayIcon(QIcon(image), self)
+        self.tray.setToolTip("Skill Agent")
+        menu = RoundMenu(self)
+        menu.aboutToShow.connect(lambda: self.fill_menu(menu))
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(
+            lambda reason: self.popup_position()
+            if reason == QSystemTrayIcon.Trigger
+            else None
+        )
+        self.tray.show()
+
+    def fill_menu(self, menu):
+        menu.clear()
+        menu.addAction(tr("恢复默认位置"), self.reset_position)
+        if WINDOWS:
+            action = menu.addAction(tr("独立悬浮 · 切换应用仍显示"))
+            action.setCheckable(True)
+            action.setChecked(self.floating)
+            action.triggered.connect(self.set_floating)
+        menu.addAction(tr("重新扫描"), self.rescan)
+        menu.addSeparator()
+        menu.addAction(tr("退出技能经理"), QApplication.quit)
+
+    def popup_position(self):
+        menu = RoundMenu(self)
+        self.fill_menu(menu)
+        menu.exec_(QCursor.pos())
+        menu.deleteLater()
+
+    def set_floating(self, enabled):
+        if enabled and self.pin is None and self.isVisible():
+            self.pin = self.dot.mapToGlobal(QPoint(22, 22))
+            self.opt["orb_center"] = [self.pin.x(), self.pin.y()]
+        self.floating = bool(enabled) or not WINDOWS
+        self.opt["floating"] = self.floating
+        self.store()
+        self.target = None
+        self.tick()
+
+    def reset_position(self):
+        self.pin = None
+        self.opt.pop("orb_center", None)
+        self.opt["floating"] = self.floating = not WINDOWS
+        self.store()
+        self.target = None
+        self.follow.stop()
+        self.follow_pos = None
+        self.tick()
+        if self.settings:
+            self.render()
+
+    def near_home(self, point):
+        h, x, y = anchor
+        if not WINDOWS or not h:
+            return False
+        # Use the same orb center as the normal composer-following layout.
+        return (point.x() - (x - 22)) ** 2 + (point.y() - (y - 32)) ** 2 <= 52**2
+
     def eventFilter(self, obj, event):
-        if obj is getattr(self, "dot", None) and event.type() == QEvent.Enter:
-            self.stop_idle()
-            self.schedule_idle()
+        if obj in (
+            getattr(self, "dot", None),
+            getattr(self, "brand", None),
+            getattr(self, "bar", None),
+        ):
+            kind = event.type()
+            if kind == QEvent.UngrabMouse and self.drag_start is not None:
+                self.drag_start = None
+                self.dragging = False
+            if kind == QEvent.Enter and obj is self.dot:
+                self.stop_idle()
+                self.schedule_idle()
+            if kind == QEvent.MouseButtonPress and not self.busy:
+                if event.button() == Qt.RightButton:
+                    self.popup_position()
+                    return True
+                if event.button() == Qt.LeftButton:
+                    self.stop_idle()
+                    self.drag_start = event.globalPos()
+                    self.drag_origin = self.dot.mapToGlobal(QPoint(22, 22))
+                    if not self.mini:
+                        self.drag_origin = self.bar.mapToGlobal(
+                            QPoint(self.bar.width() - 22, 34)
+                        )
+                    self.dragging = False
+            if self.drag_start is not None and kind in (
+                QEvent.MouseMove,
+                QEvent.MouseButtonRelease,
+            ):
+                delta = event.globalPos() - self.drag_start
+                if event.buttons() & Qt.LeftButton or kind == QEvent.MouseButtonRelease:
+                    if (
+                        self.dragging
+                        or delta.manhattanLength() >= QApplication.startDragDistance()
+                    ):
+                        self.dragging = True
+                        self.follow.stop()
+                        raw = self.drag_origin + delta
+                        snap = self.near_home(raw)
+                        self.follow_pos = None
+                        self.pin = (
+                            QPoint(anchor[1] - 22, anchor[2] - 32) if snap else raw
+                        )
+                        self.place(self.height_now)
+                        if isinstance(obj, QAbstractButton):
+                            obj.setDown(False)
+                        if kind == QEvent.MouseButtonRelease:
+                            self.drag_start = None
+                            self.dragging = False
+                            if snap:
+                                self.reset_position()
+                                self.schedule_idle()
+                                return True
+                            self.pin = self.dot.mapToGlobal(QPoint(22, 22))
+                            self.opt["orb_center"] = [self.pin.x(), self.pin.y()]
+                            self.store()
+                            self.schedule_idle()
+                        return True
+                if kind == QEvent.MouseButtonRelease:
+                    self.drag_start = None
         return super().eventFilter(obj, event)
 
     def play_idle(self, kind=None):
@@ -512,7 +683,11 @@ class Manager(QFrame):
             return
         painter = QPainter(self)
         painter.setRenderHint(QPainter.Antialiasing)
-        painter.translate(self.shell.x(), self.shell.y())
+        start = self.dot.pos() - QPoint(346, 8)
+        painter.translate(
+            start.x() + (self.shell.x() - start.x()) * progress,
+            start.y() + (self.shell.y() - start.y()) * progress,
+        )
         width = 44 + 346 * progress
         height = 44 + 10 * progress
         rect = QRectF(
@@ -698,17 +873,40 @@ class Manager(QFrame):
             if self.opened:
                 self.render()
         h, x, y = anchor
-        if not self.menu and (
-            not h
-            or win32gui.GetForegroundWindow() not in (h, int(self.winId()))
-            and not QApplication.activePopupWidget()
+        if self.drag_start is not None:
+            return
+        if (
+            not self.floating
+            and not self.menu
+            and (
+                not h
+                or win32gui.GetForegroundWindow() not in (h, int(self.winId()))
+                and not QApplication.activePopupWidget()
+            )
         ):
             self.stop_idle()
             self.follow.stop()
             self.follow_pos = None
             self.hide()
             return
-        if not h:
+        if not h and not self.floating:
+            return
+        if (
+            self.pin is not None
+            and not self.floating
+            and self.near_home(self.pin)
+            and not getattr(self, "checked_home", False)
+        ):
+            self.checked_home = True
+            self.reset_position()
+            return
+        self.checked_home = True
+        if self.pin is not None or self.floating:
+            self.follow.stop()
+            self.follow_pos = None
+            self.place(self.height_now)
+            if not self.isVisible():
+                self.show()
             return
         previous = getattr(self, "target", None)
         target = (h, x, y, self.opt.get("alpha", 100))
@@ -749,26 +947,41 @@ class Manager(QFrame):
     def place(self, value):
         self.height_now = value
         h, x, y = anchor
-        if not h:
+        if not h and not self.floating:
             return
         if self.follow_pos is not None:
             x, y = self.follow_pos.x(), self.follow_pos.y()
         w = 390 + int(158 * min(1, value / 190))
         height = 54 + int(value)
-        l, t, r, b = workarea(h)
+        manual = self.pin is not None or self.floating
+        if manual:
+            l, t, r, b = desktop_rect(
+                self.pin
+                if self.pin is not None
+                else QApplication.primaryScreen().availableGeometry().center()
+            )
+            point = self.pin if self.pin is not None else QPoint(r - 56, b - 100)
+            x = max(l + 44, min(point.x() + 22, r))
+            y = max(t + 54, min(point.y() + 32, b + 10))
+        else:
+            l, t, r, b = workarea(h)
         # Keep a single native surface for both the orb and the expanded panel.
         # The transparent margins allow rolling without moving the backing store.
         canvas_h = min(626, max(318, y - t - 12))
         right = max(l + 548, min(x, r))
         bottom = max(t + canvas_h, y - 12)
+        if manual:
+            canvas_h = min(626, b - t)
+            bottom = max(t + canvas_h, min(b, y - 12))
         bounds = QRect(right - 548, bottom - canvas_h, 560, canvas_h + 2)
         if self.geometry() != bounds:
             self.setGeometry(bounds)
-        self.dot.move(
-            min(504 + self.idle_offset.x(), r - right + 504),
-            canvas_h - 42 + self.idle_offset.y(),
+        dot_x = (x if manual else right) - 44 - bounds.x()
+        dot_y = (y - 54 - bounds.y()) if manual else canvas_h - 42
+        self.dot.move(dot_x + self.idle_offset.x(), dot_y + self.idle_offset.y())
+        self.shell.setGeometry(
+            max(0, dot_x + 44 - w), max(0, dot_y + 42 - height), w, height
         )
-        self.shell.setGeometry(548 - w, canvas_h - height, w, height)
         self.bar.setGeometry(0, height - 54, w, 54)
         self.body.setGeometry(0, 0, w, max(1, height - 54))
         self.bar.raise_()
@@ -784,7 +997,7 @@ class Manager(QFrame):
             if self.settings
             else min(572, 218 + max(1, self.group_size) * 83)
         )
-        if self.opened and anchor[0]:
+        if self.opened and anchor[0] and not self.floating and self.pin is None:
             screen = workarea(anchor[0])
             goal = min(goal, max(264, anchor[2] - screen[1] - 74))
         if abs(goal - self.height_now) < 1 or not self.ms(ms):
@@ -1142,7 +1355,14 @@ class Manager(QFrame):
             )
         )
         row.addWidget(btn(tr("修改分类"), partial(self.edit_tags, i)))
-        row.addWidget(btn(tr("打开目录"), lambda: os.startfile(i.path.parent)))
+        row.addWidget(
+            btn(
+                tr("打开目录"),
+                lambda: QDesktopServices.openUrl(
+                    QUrl.fromLocalFile(str(i.path.parent))
+                ),
+            )
+        )
         if i.kind:
             row.itemAt(0).widget().setText(tr("复制名称"))
 
@@ -1159,7 +1379,10 @@ class Manager(QFrame):
         m = RoundMenu(self)
         m.addAction(tr("修改分类"), partial(self.edit_tags, i))
         m.addAction(tr("复制名称"), lambda: self.copy(i))
-        m.addAction(tr("打开目录"), lambda: os.startfile(i.path.parent))
+        m.addAction(
+            tr("打开目录"),
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(i.path.parent))),
+        )
         m.exec_(QCursor.pos())
 
     def edit_tags(self, i):
@@ -1191,7 +1414,7 @@ class Manager(QFrame):
 
     def use(self, i):
         self.copy(i)
-        if i.kind:
+        if i.kind or not WINDOWS or self.floating:
             return
         if i.state is False:
             self.note(tr("技能未启用，已复制指令"))
@@ -1240,6 +1463,14 @@ class Manager(QFrame):
 
     def settings_ui(self, v):
         title = label(tr("圆球风格 · 点击试戴并预览滚动"), "small")
+        position = QHBoxLayout()
+        position.addWidget(btn(tr("恢复默认位置"), self.reset_position, "selected"))
+        if WINDOWS:
+            floating = QCheckBox(tr("独立悬浮 · 切换应用仍显示"))
+            floating.setChecked(self.floating)
+            floating.toggled.connect(self.set_floating)
+            position.addWidget(floating)
+        v.addLayout(position)
         v.addWidget(title)
         grid = QGridLayout()
         grid.setSpacing(3)
@@ -1263,6 +1494,8 @@ class Manager(QFrame):
             ("motion", tr("过渡动画"), True),
             ("startup", tr("登录时自动运行"), startup.exists()),
         ]:
+            if key == "startup" and not WINDOWS:
+                continue
             control = QCheckBox(name)
             control.setChecked(
                 default if key == "startup" else self.opt.get(key, default)
@@ -1355,14 +1588,28 @@ class Manager(QFrame):
 
 
 def main():
-    lock = win32event.CreateMutex(None, False, "Local\\SkillAgentUI1")
-    if win32api.GetLastError() == 183:
-        return
+    if WINDOWS:
+        lock = win32event.CreateMutex(None, False, "Local\\SkillAgentUI1")
+        if win32api.GetLastError() == 183:
+            return
+    else:
+        lock = QLockFile(
+            str(
+                Path(QStandardPaths.writableLocation(QStandardPaths.TempLocation))
+                / f"skill-agent-{os.getuid()}.lock"
+            )
+        )
+        if not lock.tryLock(50):
+            return
     QApplication.setAttribute(Qt.AA_DisableHighDpiScaling)
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     w = Manager()
-    threading.Thread(target=watch, args=(w.anchor_changed,), daemon=True).start()
+    w.setup_tray()
+    if WINDOWS:
+        threading.Thread(target=watch, args=(w.anchor_changed,), daemon=True).start()
+    else:
+        w.tick()
     try:
         app.exec_()
     finally:

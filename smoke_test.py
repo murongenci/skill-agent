@@ -10,7 +10,7 @@ from PyQt5.QtCore import QPoint, Qt
 
 def main():
     app = m.QApplication([])
-    m.anchor = (m.win32gui.GetDesktopWindow(), 1100, 780)
+    m.anchor = (m.win32gui.GetDesktopWindow() if m.WINDOWS else 0, 1100, 780)
     with TemporaryDirectory() as tmp:
         root = Path(tmp)
         inventory.home = root / ".codex"

@@ -2,6 +2,10 @@ from PyQt5.QtCore import QLocale
 
 language = "zh" if QLocale.system().language() == QLocale.Chinese else "en"
 translations = {
+    "恢复默认位置": "Reset position",
+    "拖动调整位置，右键归位": "Drag to move · Right-click for options",
+    "独立悬浮 · 切换应用仍显示": "Always on top across apps",
+    "仅搜索本地清单，不联网": "Search local items only",
     "圆球风格 · 点击试戴并预览滚动": "Orb style · click to apply and preview",
     "圆球小动作 · 偶尔滚动或跳跃": "Playful orb · occasional roll or hop",
     "全部": "All",
